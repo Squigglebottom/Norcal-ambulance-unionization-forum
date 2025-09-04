@@ -1,0 +1,699 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>NorCal Ambulance Union — News & Comments</title>
+  <meta name="description" content="Union news, updates, and comments for NorCal Ambulance crews." />
+  <!-- Tailwind CDN (requires internet connection) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* Fallback fonts if Tailwind fails to load */
+    body { font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica Neue, Arial, "Apple Color Emoji", "Segoe UI Emoji"; }
+  </style>
+</head>
+<body class="bg-neutral-50 text-neutral-900">
+  <div id="root"></div>
+
+  <!-- React + ReactDOM (UMD) -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <!-- Babel for in-browser JSX transform -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <script type="text/babel">
+    const { useEffect, useMemo, useState } = React;
+
+    // ====== Config ======
+    const SITE_NAME = "NorCal Ambulance Union";
+    const TAGLINE = "A better voice. A safer workplace.";
+    const PASSCODE = "8675309"; // Change this!
+    const STORAGE_KEY = "norcal_union_site_v2";
+    const ADMIN_KEY = "norcal_union_admin";
+
+    // ====== Utility: local persistence ======
+    function loadData() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return null;
+        return JSON.parse(raw);
+      } catch (e) {
+        console.error("Failed to parse storage", e);
+        return null;
+      }
+    }
+    function saveData(data) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      } catch (e) {
+        console.error("Failed to save storage", e);
+      }
+    }
+
+    // ====== Helpers ======
+    function cryptoRandomId() {
+      if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+        const arr = new Uint32Array(4);
+        crypto.getRandomValues(arr);
+        return Array.from(arr, (n) => n.toString(16)).join("");
+      }
+      return Math.random().toString(36).slice(2) + Date.now().toString(36);
+    }
+    function timeAgo(ts) {
+      const s = Math.floor((Date.now() - ts) / 1000);
+      if (s < 60) return `${s}s ago`;
+      const m = Math.floor(s / 60);
+      if (m < 60) return `${m}m ago`;
+      const h = Math.floor(m / 60);
+      if (h < 24) return `${h}h ago`;
+      const d = Math.floor(h / 24);
+      if (d < 30) return `${d}d ago`;
+      const mo = Math.floor(d / 30);
+      if (mo < 12) return `${mo}mo ago`;
+      const y = Math.floor(mo / 12);
+      return `${y}y ago`;
+    }
+
+    // ====== Types (JSDoc) ======
+    /** @typedef {{ id:string, title:string, body:string, createdAt:number, author:string, tags:string[], images?:string[], pinned?:boolean, hidden?:boolean }} Post */
+    /** @typedef {{ id:string, postId:string, name:string, body:string, createdAt:number, hidden?:boolean, reactions?:Record<string, number> }} Comment */
+
+    // ====== Starter content ======
+    const seed = /** @type {{posts: Post[], comments: Comment[], site: any}} */ ({
+      site: { name: SITE_NAME, tagline: TAGLINE },
+      posts: [
+        {
+          id: cryptoRandomId(),
+          title: "Welcome! Share your voice and stay informed",
+          body:
+            "We’re building a safer, fairer workplace together. This page hosts organizing updates and resources. Have questions or concerns? Drop a comment below — respectful discussion encouraged.",
+          createdAt: Date.now() - 1000 * 60 * 60 * 24 * 2,
+          author: "Organizing Committee",
+          tags: ["update", "welcome"],
+          pinned: true,
+          images: [],
+        },
+        {
+          id: cryptoRandomId(),
+          title: "Survey milestone: 116 responses in the first week",
+          body:
+            "Thank you to everyone who completed the confidential interest survey. We’re consolidating your top concerns (pay, scheduling, safety, holdovers) to share with reps. Next: pick a representative union and set up authorization cards.",
+          createdAt: Date.now() - 1000 * 60 * 60 * 18,
+          author: "Chris (EMT)",
+          tags: ["survey", "milestone"],
+          images: [],
+        },
+      ],
+      comments: [],
+    });
+
+    // ====== Main App ======
+    function App() {
+      const [db, setDb] = useState(() => loadData() || seed);
+      const [admin, setAdmin] = useState(() => {
+        try { return localStorage.getItem(ADMIN_KEY) === "1"; } catch { return false; }
+      });
+      const [active, setActive] = useState("news");
+      const [query, setQuery] = useState("");
+      const [showAdmin, setShowAdmin] = useState(false);
+
+      useEffect(() => saveData(db), [db]);
+
+      const filteredPosts = useMemo(() => {
+        const q = query.trim().toLowerCase();
+        let items = [...db.posts].filter((p) => !p.hidden);
+        if (q)
+          items = items.filter(
+            (p) =>
+              p.title.toLowerCase().includes(q) ||
+              p.body.toLowerCase().includes(q) ||
+              p.tags.join(" ").toLowerCase().includes(q)
+          );
+        items.sort(
+          (a, b) =>
+            Number(!!b.pinned) - Number(!!a.pinned) || b.createdAt - a.createdAt
+        );
+        return items;
+      }, [db.posts, query]);
+
+      const commentsByPost = useMemo(() => {
+        const map = new Map();
+        for (const c of db.comments) {
+          if (c.hidden) continue;
+          if (!map.has(c.postId)) map.set(c.postId, []);
+          map.get(c.postId).push(c);
+        }
+        for (const arr of map.values()) arr.sort((a, b) => a.createdAt - b.createdAt);
+        return map;
+      }, [db.comments]);
+
+      // Admin login flow (modal-based) + persistence
+      function handleLogin() { setShowAdmin(true); }
+      function verifyAdmin(code) {
+        const c = (code || "").trim();
+        if (c === PASSCODE) {
+          setAdmin(true);
+          try { localStorage.setItem(ADMIN_KEY, "1"); } catch {}
+          alert("Admin mode enabled.");
+          setShowAdmin(false);
+        } else {
+          alert("Incorrect passcode.");
+        }
+      }
+      function handleLogout() {
+        setAdmin(false);
+        try { localStorage.removeItem(ADMIN_KEY); } catch {}
+        alert("Admin mode off.");
+      }
+
+      function addPost(post) {
+        setDb((d) => ({
+          ...d,
+          posts: [{ ...post, id: cryptoRandomId(), createdAt: Date.now() }, ...d.posts],
+        }));
+      }
+      function updatePost(id, patch) {
+        setDb((d) => ({ ...d, posts: d.posts.map((p) => (p.id === id ? { ...p, ...patch } : p)) }));
+      }
+      function deletePost(id) {
+        if (!confirm("Delete this post?")) return;
+        setDb((d) => ({
+          ...d,
+          posts: d.posts.filter((p) => p.id !== id),
+          comments: d.comments.filter((c) => c.postId !== id),
+        }));
+      }
+      function addComment(postId, name, body) {
+        const trimmed = body.trim();
+        if (!trimmed) return;
+        setDb((d) => ({
+          ...d,
+          comments: [
+            ...d.comments,
+            {
+              id: cryptoRandomId(),
+              postId,
+              name: name || "Anonymous",
+              body: trimmed,
+              createdAt: Date.now(),
+              reactions: {},
+            },
+          ],
+        }));
+      }
+      function hideComment(id, hidden = true) {
+        setDb((d) => ({
+          ...d,
+          comments: d.comments.map((c) => (c.id === id ? { ...c, hidden } : c)),
+        }));
+      }
+      function reactToComment(id, emoji) {
+        setDb((d) => ({
+          ...d,
+          comments: d.comments.map((c) => {
+            if (c.id !== id) return c;
+            const next = { ...(c.reactions || {}) };
+            next[emoji] = (next[emoji] || 0) + 1;
+            return { ...c, reactions: next };
+          }),
+        }));
+      }
+
+      function importData() {
+        const raw = prompt("Paste exported JSON data:");
+        if (!raw) return;
+        try {
+          const parsed = JSON.parse(raw);
+          setDb(parsed);
+          alert("Imported.");
+        } catch (e) {
+          alert("Invalid JSON.");
+        }
+      }
+      function exportData() {
+        const raw = JSON.stringify(db);
+        navigator.clipboard.writeText(raw).then(() => alert("Copied site data to clipboard."));
+      }
+
+      return (
+        <div className="min-h-screen bg-neutral-50 text-neutral-900">
+          <TopBar
+            onLogin={handleLogin}
+            onLogout={handleLogout}
+            admin={admin}
+            onImport={importData}
+            onExport={exportData}
+          />
+          <header className="mx-auto max-w-5xl px-4 pt-8 pb-6">
+            <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight">{db.site.name}</h1>
+            <p className="mt-2 text-neutral-600">{db.site.tagline}</p>
+            <EMSBanner />
+            <div className="mt-4 flex flex-col sm:flex-row gap-3">
+              <nav className="flex flex-wrap gap-2" aria-label="Primary">
+                {[["news", "News"], ["settings", "Settings"]].map(([key, label]) => (
+                  <button
+                    key={key}
+                    onClick={() => setActive(key)}
+                    className={`px-3 py-1.5 rounded-full border text-sm transition ${
+                      active === key
+                        ? "bg-black text-white border-black"
+                        : "bg-white hover:bg-neutral-100 border-neutral-200"
+                    }`}
+                    aria-current={active === key ? "page" : undefined}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </nav>
+              {active === "news" && (
+                <div className="sm:ml-auto flex items-center gap-2 w-full sm:w-72">
+                  <input
+                    className="w-full rounded-xl border border-neutral-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-neutral-800"
+                    placeholder="Search posts, tags…"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    aria-label="Search posts"
+                  />
+                  {admin && <ComposeButton onPost={addPost} />}
+                </div>
+              )}
+            </div>
+          </header>
+
+          <main className="mx-auto max-w-5xl px-4 pb-16">
+            {active === "news" && (
+              <section>
+                <div className="grid gap-4">
+                  {filteredPosts.map((p) => (
+                    <PostCard
+                      key={p.id}
+                      post={p}
+                      comments={commentsByPost.get(p.id) || []}
+                      admin={admin}
+                      onUpdate={updatePost}
+                      onDelete={deletePost}
+                      onComment={addComment}
+                      onReact={reactToComment}
+                      onHideComment={hideComment}
+                    />
+                  ))}
+                  {filteredPosts.length === 0 && (
+                    <div className="rounded-2xl border border-dashed p-8 text-center text-neutral-600">
+                      No posts yet. {admin ? "Use Compose to add one." : "Check back soon!"}
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+
+            {active === "settings" && (
+              <Settings db={db} setDb={setDb} importData={importData} exportData={exportData} />
+            )}
+          </main>
+
+          <footer className="border-t bg-white/60 backdrop-blur supports-[backdrop-filter]:bg-white/60">
+            <div className="mx-auto max-w-5xl px-4 py-6 text-sm text-neutral-600 flex flex-col sm:flex-row items-start sm:items-center gap-3 justify-between">
+              <p>
+                © {new Date().getFullYear()} {db.site.name}. Built for education and organizing. Be respectful; no harassment.
+              </p>
+              <p className="flex items-center gap-2">
+                <span className="inline-block h-2 w-2 rounded-full bg-emerald-500" aria-hidden />
+                Comments are public. Share thoughtfully.
+              </p>
+            </div>
+          </footer>
+
+          {showAdmin && <AdminModal onClose={() => setShowAdmin(false)} onVerify={verifyAdmin} />}
+        </div>
+      );
+    }
+
+    // ====== UI Parts ======
+    function TopBar({ onLogin, onLogout, admin, onImport, onExport }) {
+      return (
+        <div className="sticky top-0 z-40 border-b bg-white/80 backdrop-blur supports-[backdrop-filter]:bg-white/60">
+          <div className="mx-auto max-w-5xl px-4 h-12 flex items-center gap-2">
+            <span className="font-semibold mr-2">{SITE_NAME}</span>
+            <span className="text-xs rounded-full bg-emerald-50 text-emerald-700 px-2 py-0.5 border border-emerald-200">
+              Organize together
+            </span>
+            <span className="ml-auto flex items-center gap-2">
+              <button
+                onClick={admin ? onLogout : onLogin}
+                className="text-sm rounded-xl border border-neutral-300 px-2 py-1 hover:bg-neutral-100"
+              >
+                {admin ? "Sign out (Admin)" : "Admin"}
+              </button>
+              <button onClick={onExport} className="text-sm rounded-xl border border-neutral-300 px-2 py-1 hover:bg-neutral-100">
+                Export
+              </button>
+              <button onClick={onImport} className="text-sm rounded-xl border border-neutral-300 px-2 py-1 hover:bg-neutral-100">
+                Import
+              </button>
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    // Admin login modal (in-app)
+    function AdminModal({ onClose, onVerify }) {
+      const [code, setCode] = useState("");
+      return (
+        <div role="dialog" aria-modal className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold">Admin login</h2>
+              <button onClick={onClose} className="rounded-lg border px-2 py-1 text-sm hover:bg-neutral-100">Close</button>
+            </div>
+            <label className="mt-3 grid gap-1">
+              <span className="text-sm">Passcode</span>
+              <input
+                type="password"
+                className="rounded-xl border px-3 py-2"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") onVerify(code); }}
+                autoFocus
+              />
+            </label>
+            <div className="mt-3 flex justify-end gap-2">
+              <button onClick={() => onVerify(code)} className="rounded-xl bg-black text-white px-3 py-2 text-sm">Unlock</button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // EMS banner (Star of Life)
+    function EMSBanner() {
+      return (
+        <div className="mt-6 relative overflow-hidden rounded-2xl border bg-gradient-to-r from-white to-neutral-50 p-6 shadow-sm">
+          <div className="absolute inset-0 pointer-events-none">
+            {/* Subtle diagonal stripes */}
+            <svg className="w-full h-full opacity-10" viewBox="0 0 100 100" preserveAspectRatio="none">
+              <defs>
+                <pattern id="diag" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                  <rect width="2" height="10" />
+                </pattern>
+              </defs>
+              <rect width="100%" height="100%" fill="url(#diag)" />
+            </svg>
+          </div>
+          <div className="flex items-center gap-6">
+            <StarOfLife className="w-28 h-28" />
+            <div>
+              <h3 className="text-xl font-semibold">EMS Organizing Hub</h3>
+              <p className="text-neutral-600 text-sm">
+                Union news for NorCal Ambulance crews. Post updates, attach images (station snapshots, flyers), and discuss in the comments.
+              </p>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    function StarOfLife({ className }) {
+      return (
+        <svg viewBox="0 0 100 100" className={className}>
+          <path d="M50 5 l12 20 23-7 -6 23 20 12 -20 12 6 23 -23-7 -12 20 -12-20 -23 7 6-23 -20-12 20-12 -6-23 23 7z" />
+          <rect x="47" y="25" width="6" height="50" className="fill-white" />
+          <rect x="25" y="47" width="50" height="6" className="fill-white" />
+        </svg>
+      );
+    }
+
+    function ComposeButton({ onPost }) {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button onClick={() => setOpen(true)} className="rounded-xl bg-black text-white px-3 py-2 text-sm shadow hover:opacity-90">Compose</button>
+          {open && <ComposeModal onClose={() => setOpen(false)} onPost={onPost} />}
+        </>
+      );
+    }
+
+    function ComposeModal({ onClose, onPost }) {
+      const [title, setTitle] = useState("");
+      const [body, setBody] = useState("");
+      const [tags, setTags] = useState("");
+      const [author, setAuthor] = useState("Organizing Committee");
+      const [images, setImages] = useState([]);
+
+      function handleFiles(files) {
+        const list = Array.from(files || []);
+        if (!list.length) return;
+        const readers = list.map(
+          (f) =>
+            new Promise((res, rej) => {
+              const r = new FileReader();
+              r.onload = () => res(r.result);
+              r.onerror = rej;
+              r.readAsDataURL(f);
+            })
+        );
+        Promise.all(readers).then((urls) => setImages((prev) => [...prev, ...urls]));
+      }
+
+      function removeImage(idx) {
+        setImages((arr) => arr.filter((_, i) => i !== idx));
+      }
+
+      function submit() {
+        if (!title.trim() || !body.trim()) return alert("Title and body required.");
+        onPost({
+          title: title.trim(),
+          body: body.trim(),
+          author: author.trim() || "Organizing Committee",
+          tags: tags.split(",").map((s) => s.trim()).filter(Boolean),
+          images,
+        });
+        onClose();
+      }
+
+      return (
+        <div role="dialog" aria-modal className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
+          <div className="w-full max-w-2xl rounded-2xl bg-white p-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold">New post</h2>
+              <button onClick={onClose} className="rounded-lg border px-2 py-1 text-sm hover:bg-neutral-100">Close</button>
+            </div>
+            <div className="mt-3 grid gap-3">
+              <label className="grid gap-1">
+                <span className="text-sm">Title</span>
+                <input className="rounded-xl border px-3 py-2" value={title} onChange={(e) => setTitle(e.target.value)} />
+              </label>
+              <label className="grid gap-1">
+                <span className="text-sm">Body</span>
+                <textarea className="min-h-[140px] rounded-xl border px-3 py-2" value={body} onChange={(e) => setBody(e.target.value)} />
+              </label>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <label className="grid gap-1">
+                  <span className="text-sm">Tags (comma‑separated)</span>
+                  <input className="rounded-xl border px-3 py-2" value={tags} onChange={(e) => setTags(e.target.value)} />
+                </label>
+                <label className="grid gap-1">
+                  <span className="text-sm">Author</span>
+                  <input className="rounded-xl border px-3 py-2" value={author} onChange={(e) => setAuthor(e.target.value)} />
+                </label>
+              </div>
+
+              {/* Image upload */}
+              <div className="grid gap-2">
+                <label className="text-sm">Images (optional)</label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  onChange={(e) => handleFiles(e.target.files)}
+                  className="rounded-xl border px-3 py-2"
+                />
+                <div
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    handleFiles(e.dataTransfer.files);
+                  }}
+                  className="rounded-2xl border border-dashed p-3 text-sm text-neutral-600"
+                >
+                  Drag & drop images here
+                </div>
+                {images.length > 0 && (
+                  <div className="grid grid-cols-3 gap-2">
+                    {images.map((src, i) => (
+                      <div key={i} className="relative group">
+                        <img src={src} alt="upload preview" className="h-24 w-full object-cover rounded-xl border" />
+                        <button
+                          type="button"
+                          onClick={() => removeImage(i)}
+                          className="absolute top-1 right-1 rounded-md border bg-white/90 px-2 py-0.5 text-xs shadow"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button onClick={submit} className="rounded-xl bg-black text-white px-4 py-2">Publish</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function PostCard({ post, comments, admin, onUpdate, onDelete, onComment, onReact, onHideComment }) {
+      const [openComments, setOpenComments] = useState(true);
+      const [name, setName] = useState("");
+      const [body, setBody] = useState("");
+
+      return (
+        <article className="rounded-2xl border bg-white p-5 shadow-sm">
+          <header className="flex flex-wrap gap-2 items-start">
+            <div className="flex-1 min-w-[200px]">
+              <h3 className="text-xl font-semibold flex items-center gap-2">
+                {post.title}
+                {post.pinned && (
+                  <span className="text-xs rounded bg-amber-100 text-amber-800 px-2 py-0.5 border border-amber-200">Pinned</span>
+                )}
+              </h3>
+              <p className="mt-1 text-neutral-700 whitespace-pre-line">{post.body}</p>
+              {Array.isArray(post.images) && post.images.length > 0 && (
+                <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {post.images.map((src, i) => (
+                    <a key={i} href={src} target="_blank" rel="noreferrer" className="block">
+                      <img src={src} alt={`attachment ${i + 1}`} className="w-full h-40 object-cover rounded-xl border" />
+                    </a>
+                  ))}
+                </div>
+              )}
+              <p className="mt-2 text-sm text-neutral-500">
+                By {post.author} • {timeAgo(post.createdAt)} •{" "}
+                {post.tags.map((t) => (
+                  <span key={t} className="mr-1">#{t}</span>
+                ))}
+              </p>
+            </div>
+            {admin && (
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => onUpdate(post.id, { pinned: !post.pinned })}
+                  className="rounded-lg border px-2 py-1 text-sm hover:bg-neutral-100"
+                >
+                  {post.pinned ? "Unpin" : "Pin"}
+                </button>
+                <button
+                  onClick={() => onUpdate(post.id, { hidden: !post.hidden })}
+                  className="rounded-lg border px-2 py-1 text-sm hover:bg-neutral-100"
+                >
+                  {post.hidden ? "Unhide" : "Hide"}
+                </button>
+                <button
+                  onClick={() => onDelete(post.id)}
+                  className="rounded-lg border border-red-300 text-red-700 px-2 py-1 text-sm hover:bg-red-50"
+                >
+                  Delete
+                </button>
+              </div>
+            )}
+          </header>
+
+          <div className="mt-4 flex items-center gap-2 text-sm">
+            <button onClick={() => setOpenComments((v) => !v)} className="rounded-lg border px-2 py-1 hover:bg-neutral-100">
+              {openComments ? "Hide" : "Show"} comments ({comments.length})
+            </button>
+          </div>
+
+          {openComments && (
+            <section className="mt-4">
+              <ul className="grid gap-3">
+                {comments.map((c) => (
+                  <li key={c.id} className="rounded-xl border px-3 py-2 bg-white/60">
+                    <div className="flex items-center gap-2 text-sm">
+                      <strong>{c.name}</strong>
+                      <span className="text-neutral-500">• {timeAgo(c.createdAt)}</span>
+                      {admin && (
+                        <>
+                          <button onClick={() => onHideComment(c.id, true)} className="ml-auto rounded border px-2 py-0.5 text-xs hover:bg-neutral-100">Hide</button>
+                          <button onClick={() => onHideComment(c.id, false)} className="rounded border px-2 py-0.5 text-xs hover:bg-neutral-100">Unhide</button>
+                        </>
+                      )}
+                    </div>
+                    <p className="mt-1 whitespace-pre-line">{c.body}</p>
+                    <div className="mt-2 flex items-center gap-2 text-sm">
+                      {"👍❤️🎉🙏".split("").map((e) => (
+                        <button key={e} onClick={() => onReact(c.id, e)} className="rounded-full border px-2 py-0.5 hover:bg-neutral-100" aria-label={`React ${e}`}>
+                          {e} <span className="opacity-70">{c.reactions?.[e] || 0}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </li>
+                ))}
+                {comments.length === 0 && <li className="text-sm text-neutral-600">No comments yet.</li>}
+              </ul>
+
+              <form
+                className="mt-3 grid gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  onComment(post.id, name.trim(), body);
+                  setBody("");
+                }}
+              >
+                <div className="grid sm:grid-cols-2 gap-2">
+                  <input className="rounded-xl border px-3 py-2" placeholder="Name (optional)" value={name} onChange={(e) => setName(e.target.value)} />
+                  <input className="rounded-xl border px-3 py-2" placeholder="Be respectful. No harassment." value={body} onChange={(e) => setBody(e.target.value)} required />
+                </div>
+                <div className="flex justify-end">
+                  <button className="rounded-xl bg-black text-white px-3 py-2 text-sm">Post comment</button>
+                </div>
+              </form>
+            </section>
+          )}
+        </article>
+      );
+    }
+
+    function Settings({ db, setDb, importData, exportData }) {
+      const [name, setName] = useState(db.site.name);
+      const [tagline, setTagline] = useState(db.site.tagline);
+
+      return (
+        <section className="prose prose-neutral max-w-none">
+          <h2>Site settings</h2>
+          <div className="grid gap-3 max-w-xl">
+            <label className="grid gap-1">
+              <span className="text-sm">Site name</span>
+              <input className="rounded-xl border px-3 py-2" value={name} onChange={(e) => setName(e.target.value)} />
+            </label>
+            <label className="grid gap-1">
+              <span className="text-sm">Tagline</span>
+              <input className="rounded-xl border px-3 py-2" value={tagline} onChange={(e) => setTagline(e.target.value)} />
+            </label>
+            <div className="flex gap-2">
+              <button onClick={() => setDb((d) => ({ ...d, site: { ...d.site, name, tagline } }))} className="rounded-xl bg-black text-white px-3 py-2 text-sm">Save</button>
+              <button onClick={() => setDb(seed)} className="rounded-xl border px-3 py-2 text-sm">Reset to starter</button>
+              <button onClick={exportData} className="rounded-xl border px-3 py-2 text-sm">Export JSON</button>
+              <button onClick={importData} className="rounded-xl border px-3 py-2 text-sm">Import JSON</button>
+            </div>
+          </div>
+
+          <h3 className="mt-8">Backend TODO (when ready)</h3>
+          <ol>
+            <li>Replace localStorage with your database. Implement endpoints: <code>GET /posts</code>, <code>POST /posts</code>, <code>GET /posts/:id/comments</code>, <code>POST /posts/:id/comments</code>, <code>PATCH /posts/:id</code>, <code>DELETE /posts/:id</code>.</li>
+            <li>Add simple auth for admins (email magic link or passcode via server).</li>
+            <li>Rate‑limit comments and add spam protection (hCaptcha/Turnstile).</li>
+            <li>Enable server‑timestamping and pagination.</li>
+          </ol>
+        </section>
+      );
+    }
+
+    // Mount the app
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
