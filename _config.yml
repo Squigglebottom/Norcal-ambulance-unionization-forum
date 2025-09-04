@@ -1,0 +1,15 @@
+title: NorCal Ambulance Union
+description: Updates, news, and resources
+url: https://YOURUSER.github.io/YOURREPO
+timezone: America/Los_Angeles
+
+# We’re using a custom layout (no theme) so your CSS/JS stays in your control.
+markdown: kramdown
+highlighter: rouge
+
+plugins:
+  - jekyll-feed
+  - jekyll-seo-tag
+
+# Optional: show 10 posts per page on the home feed (no pagination plugin needed for simple sites)
+permalink: /:year/:month/:day/:title/
